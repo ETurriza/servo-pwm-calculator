@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Servo PWM — Calculadora de Ángulo → PWM</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: linear-gradient(160deg, #0c0f1a 0%, #111827 40%, #0f172a 100%); min-height: 100vh; }
+    input[type=number]::-webkit-inner-spin-button,
+    input[type=number]::-webkit-outer-spin-button { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useMemo } = React;
+
+    const DATA = [
+      { pwm: 80, deg: 0 }, { pwm: 100, deg: 9.6 }, { pwm: 120, deg: 18.1 },
+      { pwm: 140, deg: 25.8 }, { pwm: 160, deg: 32.2 }, { pwm: 180, deg: 40.8 },
+      { pwm: 200, deg: 48.5 }, { pwm: 220, deg: 56.9 }, { pwm: 240, deg: 63.3 },
+      { pwm: 260, deg: 70.5 }, { pwm: 280, deg: 77.6 }, { pwm: 300, deg: 84.4 },
+      { pwm: 320, deg: 90.6 }, { pwm: 340, deg: 96.8 }, { pwm: 360, deg: 103.5 },
+      { pwm: 380, deg: 110.1 }, { pwm: 400, deg: 116.1 }, { pwm: 420, deg: 122.3 },
+      { pwm: 440, deg: 130.6 }, { pwm: 460, deg: 137.6 }, { pwm: 480, deg: 144.9 },
+      { pwm: 500, deg: 152.1 }, { pwm: 520, deg: 159.6 }, { pwm: 540, deg: 167.1 },
+      { pwm: 560, deg: 174.7 }, { pwm: 580, deg: 183.0 }, { pwm: 600, deg: 191.9 },
+      { pwm: 620, deg: 200.2 }, { pwm: 640, deg: 209.1 },
+    ];
+
+    function linearRegression(data) {
+      const n = data.length;
+      let sx = 0, sy = 0, sxy = 0, sxx = 0;
+      for (const d of data) { sx += d.pwm; sy += d.deg; sxy += d.pwm * d.deg; sxx += d.pwm * d.pwm; }
+      const m = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+      const b = (sy - m * sx) / n;
+      const yMean = sy / n;
+      let ssTot = 0, ssRes = 0;
+      for (const d of data) { ssTot += (d.deg - yMean) ** 2; ssRes += (d.deg - (m * d.pwm + b)) ** 2; }
+      const r2 = 1 - ssRes / ssTot;
+      return { m, b, r2 };
+    }
+
+    function regressionPWM(deg, reg) { return (deg - reg.b) / reg.m; }
+
+    function interpolatePWM(targetDeg) {
+      if (targetDeg <= DATA[0].deg) return { pwm: DATA[0].pwm, exact: DATA[0].deg };
+      if (targetDeg >= DATA[DATA.length - 1].deg) return { pwm: DATA[DATA.length - 1].pwm, exact: DATA[DATA.length - 1].deg };
+      for (let i = 0; i < DATA.length - 1; i++) {
+        if (targetDeg >= DATA[i].deg && targetDeg <= DATA[i + 1].deg) {
+          const t = (targetDeg - DATA[i].deg) / (DATA[i + 1].deg - DATA[i].deg);
+          const pwm = Math.round(DATA[i].pwm + t * (DATA[i + 1].pwm - DATA[i].pwm));
+          const exactDeg = DATA[i].deg + t * (DATA[i + 1].deg - DATA[i].deg);
+          return { pwm, exact: exactDeg, segLow: DATA[i], segHigh: DATA[i + 1] };
+        }
+      }
+      return { pwm: DATA[0].pwm, exact: DATA[0].deg };
+    }
+
+    function findClosest(targetDeg) {
+      let best = DATA[0], bestDiff = Math.abs(targetDeg - best.deg);
+      for (const d of DATA) { const diff = Math.abs(targetDeg - d.deg); if (diff < bestDiff) { best = d; bestDiff = diff; } }
+      return best;
+    }
+
+    function Gauge({ angle, maxAngle = 210 }) {
+      const pct = Math.min(Math.max(angle / maxAngle, 0), 1);
+      const startA = -135, sweepTotal = 270, sweep = pct * sweepTotal;
+      const r = 72, cx = 90, cy = 90;
+      const pol = (deg) => { const rad = (deg - 90) * Math.PI / 180; return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) }; };
+      const start = pol(startA), end = pol(startA + sweep), large = sweep > 180 ? 1 : 0;
+      const nLen = 58, nRad = (startA + sweep - 90) * Math.PI / 180;
+      const nx = cx + nLen * Math.cos(nRad), ny = cy + nLen * Math.sin(nRad);
+      const ticks = Array.from({ length: 8 }, (_, i) => { const a = startA + (i / 7) * sweepTotal; const inner = pol(a); const oR = 80; const r2 = (a - 90) * Math.PI / 180; return { x1: inner.x, y1: inner.y, x2: cx + oR * Math.cos(r2), y2: cy + oR * Math.sin(r2) }; });
+      return (
+        <svg viewBox="0 0 180 140" style={{ width: "100%", maxWidth: 200 }}>
+          <defs><linearGradient id="arcGrad" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#22d3ee" /><stop offset="100%" stopColor="#f97316" /></linearGradient></defs>
+          {ticks.map((t, i) => <line key={i} x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} stroke="#475569" strokeWidth="1.2" />)}
+          <path d={`M ${pol(startA).x} ${pol(startA).y} A ${r} ${r} 0 1 1 ${pol(startA + sweepTotal).x} ${pol(startA + sweepTotal).y}`} fill="none" stroke="#1e293b" strokeWidth="8" strokeLinecap="round" />
+          {sweep > 0.1 && <path d={`M ${start.x} ${start.y} A ${r} ${r} 0 ${large} 1 ${end.x} ${end.y}`} fill="none" stroke="url(#arcGrad)" strokeWidth="8" strokeLinecap="round" />}
+          <line x1={cx} y1={cy} x2={nx} y2={ny} stroke="#f8fafc" strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx={cx} cy={cy} r="5" fill="#f8fafc" />
+          <text x={cx} y={cy + 28} textAnchor="middle" fill="#94a3b8" fontSize="11" fontFamily="monospace">{angle.toFixed(1)}°</text>
+        </svg>
+      );
+    }
+
+    function ScatterPlot({ result, mode, reg }) {
+      const pad = { top: 28, right: 24, bottom: 44, left: 52 };
+      const W = 480, H = 300;
+      const plotW = W - pad.left - pad.right, plotH = H - pad.top - pad.bottom;
+      const xMin = 60, xMax = 660, yMin = -10, yMax = 220;
+      const sx = (v) => pad.left + ((v - xMin) / (xMax - xMin)) * plotW;
+      const sy = (v) => pad.top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+      const xTicks = [100, 200, 300, 400, 500, 600];
+      const yTicks = [0, 50, 100, 150, 200];
+      const regY1 = reg.m * xMin + reg.b, regY2 = reg.m * xMax + reg.b;
+
+      let hlPWM = null, hlDeg = null;
+      if (result) {
+        if (mode === "interp") { hlPWM = result.interpPWM; hlDeg = result.interpExact; }
+        else { hlPWM = result.closestPWM; hlDeg = result.closestDeg; }
+      }
+      let segLine = null;
+      if (result && mode === "interp" && result.segLow && result.segHigh)
+        segLine = { x1: result.segLow.pwm, y1: result.segLow.deg, x2: result.segHigh.pwm, y2: result.segHigh.deg };
+
+      return (
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", display: "block" }}>
+          <defs><linearGradient id="dotGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#22d3ee" /><stop offset="100%" stopColor="#3b82f6" /></linearGradient></defs>
+          {xTicks.map(v => <g key={`x${v}`}><line x1={sx(v)} y1={pad.top} x2={sx(v)} y2={pad.top + plotH} stroke="#1e293b" strokeWidth="1" /><text x={sx(v)} y={pad.top + plotH + 16} textAnchor="middle" fill="#64748b" fontSize="10" fontFamily="monospace">{v}</text></g>)}
+          {yTicks.map(v => <g key={`y${v}`}><line x1={pad.left} y1={sy(v)} x2={pad.left + plotW} y2={sy(v)} stroke="#1e293b" strokeWidth="1" /><text x={pad.left - 8} y={sy(v) + 4} textAnchor="end" fill="#64748b" fontSize="10" fontFamily="monospace">{v}°</text></g>)}
+          <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} stroke="#334155" strokeWidth="1.5" />
+          <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} stroke="#334155" strokeWidth="1.5" />
+          <text x={pad.left + plotW / 2} y={H - 4} textAnchor="middle" fill="#64748b" fontSize="11" fontFamily="monospace">PWM (OCR3A)</text>
+          <text x={14} y={pad.top + plotH / 2} textAnchor="middle" fill="#64748b" fontSize="11" fontFamily="monospace" transform={`rotate(-90, 14, ${pad.top + plotH / 2})`}>Grados</text>
+          <line x1={sx(xMin)} y1={sy(regY1)} x2={sx(xMax)} y2={sy(regY2)} stroke="#f97316" strokeWidth="1.5" strokeDasharray="6,4" opacity="0.7" />
+          {segLine && <line x1={sx(segLine.x1)} y1={sy(segLine.y1)} x2={sx(segLine.x2)} y2={sy(segLine.y2)} stroke="#22d3ee" strokeWidth="2.5" opacity="0.8" />}
+          {DATA.map((d, i) => <circle key={i} cx={sx(d.pwm)} cy={sy(d.deg)} r="5" fill="url(#dotGrad)" stroke="#0f172a" strokeWidth="1.5" opacity={0.9} />)}
+          {hlPWM !== null && (
+            <>
+              <line x1={sx(hlPWM)} y1={pad.top} x2={sx(hlPWM)} y2={pad.top + plotH} stroke="#22d3ee" strokeWidth="0.8" strokeDasharray="3,3" opacity="0.5" />
+              <line x1={pad.left} y1={sy(hlDeg)} x2={pad.left + plotW} y2={sy(hlDeg)} stroke="#22d3ee" strokeWidth="0.8" strokeDasharray="3,3" opacity="0.5" />
+              <circle cx={sx(hlPWM)} cy={sy(hlDeg)} r="7" fill="none" stroke="#f97316" strokeWidth="2.5" />
+              <circle cx={sx(hlPWM)} cy={sy(hlDeg)} r="3" fill="#f97316" />
+            </>
+          )}
+          <circle cx={pad.left + 10} cy={pad.top + 12} r="4" fill="url(#dotGrad)" />
+          <text x={pad.left + 20} y={pad.top + 16} fill="#94a3b8" fontSize="9" fontFamily="monospace">Datos medidos</text>
+          <line x1={pad.left + 120} y1={pad.top + 12} x2={pad.left + 140} y2={pad.top + 12} stroke="#f97316" strokeWidth="1.5" strokeDasharray="4,3" />
+          <text x={pad.left + 146} y={pad.top + 16} fill="#94a3b8" fontSize="9" fontFamily="monospace">Regresión lineal</text>
+          {segLine && (<><line x1={pad.left + 280} y1={pad.top + 12} x2={pad.left + 300} y2={pad.top + 12} stroke="#22d3ee" strokeWidth="2.5" /><text x={pad.left + 306} y={pad.top + 16} fill="#94a3b8" fontSize="9" fontFamily="monospace">Segmento interp.</text></>)}
+        </svg>
+      );
+    }
+
+    function App() {
+      const [input, setInput] = useState("");
+      const [mode, setMode] = useState("interp");
+      const reg = useMemo(() => linearRegression(DATA), []);
+
+      const result = useMemo(() => {
+        const val = parseFloat(input);
+        if (isNaN(val) || val < 0) return null;
+        const interp = interpolatePWM(val);
+        const closest = findClosest(val);
+        return {
+          target: val, interpPWM: interp.pwm, interpExact: interp.exact,
+          segLow: interp.segLow || null, segHigh: interp.segHigh || null,
+          closestPWM: closest.pwm, closestDeg: closest.deg,
+          error: val - closest.deg, regPwm: Math.round(regressionPWM(val, reg)),
+        };
+      }, [input, reg]);
+
+      const codeSnippet = useMemo(() => {
+        if (!result) return "";
+        const pwm = mode === "interp" ? result.interpPWM : result.closestPWM;
+        return `; Posicionar servo a ~${result.target}°  (OCR3A = ${pwm})\n    ldi     r20, high(${pwm})\n    sts     OCR3AH, r20\n    ldi     r20, low(${pwm})\n    sts     OCR3AL, r20`;
+      }, [result, mode]);
+
+      const displayAngle = result ? (mode === "interp" ? result.interpExact : result.closestDeg) : 0;
+
+      const piecewiseEq = useMemo(() => {
+        if (!result || !result.segLow || !result.segHigh) return null;
+        const { segLow: a, segHigh: b } = result;
+        const m = (b.pwm - a.pwm) / (b.deg - a.deg);
+        return { m: m.toFixed(3), x0: a.deg, pwm0: a.pwm, range: `${a.deg}° ≤ θ ≤ ${b.deg}°` };
+      }, [result]);
+
+      const card = { background: "#1e293b", borderRadius: 16, padding: "24px", border: "1px solid #334155", marginBottom: 20 };
+      const label = { fontSize: 11, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "1.5px" };
+      const innerBox = { background: "#0f172a", borderRadius: 10, padding: "16px" };
+
+      return (
+        <div style={{ minHeight: "100vh", background: "linear-gradient(160deg, #0c0f1a 0%, #111827 40%, #0f172a 100%)", color: "#e2e8f0", fontFamily: "'JetBrains Mono', 'Fira Code', 'SF Mono', monospace", padding: "32px 16px", display: "flex", justifyContent: "center" }}>
+          <div style={{ width: "100%", maxWidth: 540 }}>
+            <div style={{ textAlign: "center", marginBottom: 28 }}>
+              <div style={{ display: "inline-block", background: "linear-gradient(135deg, #22d3ee, #3b82f6)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", fontSize: 28, fontWeight: 800, letterSpacing: "-0.5px" }}>SERVO PWM</div>
+              <div style={{ color: "#64748b", fontSize: 12, marginTop: 4, letterSpacing: "2px", textTransform: "uppercase" }}>Calculadora de Ángulo → PWM</div>
+            </div>
+
+            <div style={card}>
+              <label style={{ ...label, display: "block", marginBottom: 10 }}>Ángulo deseado (grados)</label>
+              <input type="number" min="0" max="210" step="0.1" value={input} onChange={e => setInput(e.target.value)} placeholder="Ej: 90"
+                style={{ width: "100%", padding: "14px 16px", borderRadius: 10, border: "2px solid #334155", background: "#0f172a", color: "#f1f5f9", fontSize: 22, fontFamily: "inherit", outline: "none", textAlign: "center", transition: "border-color 0.2s" }}
+                onFocus={e => e.target.style.borderColor = "#22d3ee"} onBlur={e => e.target.style.borderColor = "#334155"} />
+              <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+                {[{ key: "interp", label: "Interpolación lineal" }, { key: "closest", label: "Dato más cercano" }].map(m => (
+                  <button key={m.key} onClick={() => setMode(m.key)} style={{ flex: 1, padding: "8px 0", borderRadius: 8, border: mode === m.key ? "1px solid #22d3ee" : "1px solid #334155", background: mode === m.key ? "rgba(34,211,238,0.1)" : "transparent", color: mode === m.key ? "#22d3ee" : "#64748b", fontSize: 11, fontFamily: "inherit", cursor: "pointer", transition: "all 0.2s" }}>{m.label}</button>
+                ))}
+              </div>
+            </div>
+
+            {result && (
+              <div style={card}>
+                <div style={{ display: "flex", justifyContent: "center", marginBottom: 12 }}><Gauge angle={displayAngle} /></div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 }}>
+                  <div style={{ ...innerBox, textAlign: "center" }}>
+                    <div style={{ fontSize: 10, color: "#64748b", textTransform: "uppercase", letterSpacing: "1px", marginBottom: 6 }}>OCR3A (PWM)</div>
+                    <div style={{ fontSize: 28, fontWeight: 700, background: "linear-gradient(135deg, #22d3ee, #3b82f6)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>{mode === "interp" ? result.interpPWM : result.closestPWM}</div>
+                  </div>
+                  <div style={{ ...innerBox, textAlign: "center" }}>
+                    <div style={{ fontSize: 10, color: "#64748b", textTransform: "uppercase", letterSpacing: "1px", marginBottom: 6 }}>{mode === "interp" ? "Ángulo real" : "Error (±)"}</div>
+                    <div style={{ fontSize: 28, fontWeight: 700, color: mode === "closest" ? (Math.abs(result.error) < 3 ? "#22c55e" : Math.abs(result.error) < 6 ? "#eab308" : "#ef4444") : "#f8fafc" }}>
+                      {mode === "interp" ? `${result.interpExact.toFixed(1)}°` : `${result.error >= 0 ? "+" : ""}${result.error.toFixed(1)}°`}
+                    </div>
+                  </div>
+                </div>
+                {mode === "closest" && (
+                  <div style={{ ...innerBox, textAlign: "center", fontSize: 12, color: "#94a3b8", marginBottom: 12, padding: "10px 14px" }}>
+                    Dato más cercano: <span style={{ color: "#f8fafc", fontWeight: 600 }}>{result.closestDeg}°</span> → PWM <span style={{ color: "#22d3ee", fontWeight: 600 }}>{result.closestPWM}</span>
+                  </div>
+                )}
+                <div style={{ ...innerBox, fontSize: 11, lineHeight: 1.7, overflowX: "auto", position: "relative" }}>
+                  <div style={{ fontSize: 10, color: "#64748b", textTransform: "uppercase", letterSpacing: "1px", marginBottom: 8 }}>Código AVR ASM</div>
+                  <pre style={{ margin: 0, color: "#a5f3fc", whiteSpace: "pre-wrap" }}>{codeSnippet}</pre>
+                  <button onClick={() => navigator.clipboard?.writeText(codeSnippet)} style={{ position: "absolute", top: 12, right: 12, background: "#334155", border: "none", color: "#94a3b8", borderRadius: 6, padding: "4px 10px", fontSize: 10, cursor: "pointer", fontFamily: "inherit" }}>Copiar</button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ ...card, padding: "20px 16px" }}>
+              <div style={{ ...label, marginBottom: 12, paddingLeft: 8 }}>Dispersión — {DATA.length} puntos medidos</div>
+              <ScatterPlot result={result} mode={mode} reg={reg} />
+            </div>
+
+            <div style={card}>
+              <div style={{ ...label, marginBottom: 16 }}>Ecuaciones de Interpolación</div>
+              <div style={{ ...innerBox, marginBottom: 12 }}>
+                <div style={{ fontSize: 10, color: "#f97316", textTransform: "uppercase", letterSpacing: "1px", marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ width: 16, height: 2, background: "#f97316", display: "inline-block", borderRadius: 1 }}></span>Regresión lineal global
+                </div>
+                <div style={{ fontSize: 16, color: "#f8fafc", marginBottom: 6 }}>PWM = {reg.m.toFixed(4)} × θ + {reg.b.toFixed(2)}</div>
+                <div style={{ fontSize: 11, color: "#64748b" }}>R² = {reg.r2.toFixed(6)} &nbsp;|&nbsp; Rango: 0° – 209.1°</div>
+                {result && <div style={{ fontSize: 11, color: "#f97316", marginTop: 8 }}>Para θ = {result.target}° → PWM ≈ {result.regPwm}</div>}
+              </div>
+              {mode === "interp" && piecewiseEq && (
+                <div style={innerBox}>
+                  <div style={{ fontSize: 10, color: "#22d3ee", textTransform: "uppercase", letterSpacing: "1px", marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ width: 16, height: 2, background: "#22d3ee", display: "inline-block", borderRadius: 1 }}></span>Interpolación por tramos (segmento activo)
+                  </div>
+                  <div style={{ fontSize: 16, color: "#f8fafc", marginBottom: 6 }}>PWM = {piecewiseEq.m} × (θ − {piecewiseEq.x0}) + {piecewiseEq.pwm0}</div>
+                  <div style={{ fontSize: 11, color: "#64748b" }}>Válida para: {piecewiseEq.range}</div>
+                  <div style={{ fontSize: 11, color: "#22d3ee", marginTop: 8 }}>Para θ = {result.target}° → PWM = {result.interpPWM}</div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ textAlign: "center", marginTop: 20, fontSize: 10, color: "#475569" }}>Timer3 · Fast PWM Modo 14 · Prescaler /64 · 16 MHz</div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
